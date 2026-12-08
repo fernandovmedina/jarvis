@@ -14,6 +14,7 @@ The design goal is not "a chatbot". It is an assistant with **durable memory, ex
 | **Email** | Reads, deletes spam and drafts replies. Sending always requires approval. |
 | **Finances** | Tracks expenses, income and subscriptions in MXN, mirrored between Google Sheets and a local SQLite database. |
 | **Reminders** | Telegram text or a voice call, chosen by importance. |
+| **Voice** | Speaks with a voice model running on the box itself: voice notes on Telegram and spoken reports on request. Offline, no keys, no per-word cost. |
 | **Visibility** | A full-screen dashboard on the server console shows Telegram traffic, every model and tool call, hardware state and the logs. |
 
 ## How it is put together
@@ -43,6 +44,7 @@ Two ideas carry most of the design:
 |---|---|
 | Agent runtime | Hermes Agent, DeepSeek API |
 | Messaging | Telegram gateway (systemd user unit, restarts on failure) |
+| Voice | Piper TTS, `en_GB-northern_english_male-medium` (61 MB), delivered as ogg/opus voice bubbles; the built-in microphone records too |
 | Remote access | Cloudflare Tunnel + Cloudflare Access: SSH at `jarvis.fervazquezdev.com` |
 | Tooling | Docker, Git, GitHub CLI with two identities, SQLite, Python, Node |
 | GitHub access | Read-only MCP server (`mcp_github_*`) plus the `gh` CLI for writes |
@@ -53,6 +55,25 @@ Two ideas carry most of the design:
 | Hardware | Surface Pro 3, Fedora Server 44, headless |
 
 Inference runs on cloud APIs — the machine has no GPU and too little RAM for a useful local model.
+
+## Voice
+
+Speech is generated locally by [Piper](https://github.com/OHF-Voice/piper1-gpl) — a 61 MB ONNX
+model on the CPU, no GPU, no cloud, no API key. Hermes reaches it through a command provider
+(`tts.providers.piper-local` → `~/.agent/scripts/piper_tts.sh`) rather than the built-in `piper`
+provider, because a gateway that was already running when the package was installed keeps its old
+import state and reports the package as missing until it restarts.
+
+| Item | Value |
+|---|---|
+| Voice | `en_GB-northern_english_male-medium` — one voice, no language switching |
+| Models | `~/.hermes/cache/piper-voices/` (`.onnx` + `.onnx.json`) |
+| Output | ogg/opus, 40 kbps mono → native Telegram voice bubble |
+| Cost | ~2 s of CPU to render 8 s of speech; ~250 MB peak while speaking |
+| Change the voice | download another model into that folder and set `tts.providers.piper-local.voice` |
+
+Capture works as well: the Surface's internal microphone array (`pcmC1D0c`, `Capture` 50 %,
+`Internal Mic Boost` 1, `Loopback Mixing` disabled) records cleanly at about −25 dBFS RMS.
 
 ## Network
 

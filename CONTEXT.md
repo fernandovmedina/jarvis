@@ -40,10 +40,25 @@ Too weak to run useful local LLMs; inference is done through cloud APIs.
 
 - **Cards:** card 1 `PCH` (Realtek **ALC288**) — laptop speakers and headphone jack, playback `hw:1,0`; card 0 `HDMI` — only `pcmC0D3p/7p/8p`, usable only with a display attached.
 - **Stack:** `alsa-utils` 1.2.16 (`aplay`, `amixer`, `speaker-test`, `alsactl`). No PipeWire, no PulseAudio — no daemon, direct ALSA only. The Hermes-bundled `ffmpeg` has only the `pulse` output, so it cannot play to these speakers.
-- **Mixer:** `Master Playback Volume` sits after the per-output amps. On a fresh install it was at `0` with the switch off, which silences the speakers while `Speaker` still reads 127. Current state: Master 101 (80 %), Speaker 101, Headphone 101, switches on.
-- **Persisted:** `/var/lib/alsa/asound.state`, written by `sudo alsactl store`; `alsa-restore.service` is `WantedBy=sound.target` and restores it at boot, so the level survives reboots.
+- **Mixer:** `Master Playback Volume` sits after the per-output amps. On a fresh install it was at `0` with the switch off, which silences the speakers while `Speaker` still reads 127. Current state: Master 127 (100 %), Speaker 127, Headphone 127, switches on.
+- **Persisted:** `/var/lib/alsa/asound.state` (root, from Nov 24) is replayed early at boot by `alsa-restore.service` (`WantedBy=sound.target`). Because that file was written before the level was raised, the owner's own `audio-volume.service` (+ `audio-volume.timer`, `OnBootSec=35s`, lingering enabled) forces Master/Speaker/Headphone to 100 % 35 s after every boot — no root needed, since the mixer writes are permitted by the `/dev/snd` ACL. `sudo alsactl store` would be the canonical fix.
 - **Test:** `speaker-test -D hw:1,0 -c2 -t sine -f 440 -l1` plays 440 Hz on both channels. Confirm the hardware amp, not just the control: `/proc/asound/card1/codec#0` → `Amp-Out vals: [0x4b 0x4b]` (raised); `[0x00 0x00]` means inaudible even when the control reads 127.
 - **Write access:** `fernandovmedina` is not in the `audio` group but has an ACL on `/dev/snd/pcmC1D0p` and `/dev/snd/controlC1` — `test -w` is the authoritative check.
+
+- **Text to speech:** Piper (`piper-tts` 1.9.0) installed into the interpreter the gateway runs
+  (`~/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3`). One voice:
+  `en_GB-northern_english_male-medium` (61 MB) in `~/.hermes/cache/piper-voices/`; no language
+  auto-switching, by instruction. Hermes calls it through a **command provider**
+  (`tts.provider: piper-local`, `tts.providers.piper-local` → `~/.agent/scripts/piper_tts.sh` with
+  `{input_path} {output_path} {format} {voice} {speed}`), not the built-in `piper` provider: the
+  gateway was running before the package was installed and caches its import state, so built-in
+  Piper answers "package not installed" until the gateway restarts. Output: ogg/opus 40 kbps mono,
+  `voice_compatible: true` → native Telegram voice bubble. Measured: 2.34 s to render 8.35 s of
+  speech, 248 MB peak RSS.
+- **Capture:** internal microphone array on card 1, `pcmC1D0c` (writable by the owner). Working
+  setting: `Capture` 50 %, `Internal Mic Boost` 1, `Loopback Mixing` disabled. Verified with
+  `arecord -D hw:1,0 -f S16_LE -r 48000 -c2 -d3` → RMS −25 dBFS, peak −9.4 dBFS (80 % + boost 2
+  clipped at 0 dBFS). `stt` is still on the cloud provider; local Whisper is not configured.
 
 ## Operating system
 
