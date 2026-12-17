@@ -45,7 +45,8 @@ Two ideas carry most of the design:
 | Agent runtime | Hermes Agent, DeepSeek API |
 | Messaging | Telegram gateway (systemd user unit, restarts on failure) |
 | Voice | Piper TTS, `en_GB-northern_english_male-medium` (61 MB), delivered as ogg/opus voice bubbles; the built-in microphone records too |
-| Remote access | Cloudflare Tunnel + Cloudflare Access: SSH at `jarvis.fervazquezdev.com` |
+| Remote access | Cloudflare Tunnel + Cloudflare Access: SSH at `jarvis.fervazquezdev.com`; a second tunnel serves `supabase.fervazquezdev.com` |
+| Database service | Self-hosted Supabase (Docker Compose v0.8.6: PostgreSQL 17, Auth, REST, Realtime, Storage, Studio) in `~/supabase-project`, ~1.5 GB RAM |
 | Tooling | Docker, Git, GitHub CLI with two identities, SQLite, Python, Node |
 | GitHub access | Read-only MCP server (`mcp_github_*`) plus the `gh` CLI for writes |
 | Integrations | DeepSeek API, Telegram gateway, GitHub MCP (read-only), context7 MCP, Google Workspace over OAuth (Gmail, Calendar, Drive, Sheets, Docs, Contacts) |
@@ -78,6 +79,8 @@ Capture works as well: the Surface's internal microphone array (`pcmC1D0c`, `Cap
 ## Network
 
 The server lives on the home LAN at a fixed address, `192.168.0.84`. Rather than configuring a static IP on the machine, the router's DHCP lease for `jarvis-agent` was switched to **Static**, so the router always hands it the same address and `ssh jarvis` from the Mac never breaks. Nothing is exposed to the internet: remote access goes out through the Cloudflare Tunnel.
+
+It also hosts its own **Supabase** instance, published at `https://supabase.fervazquezdev.com` through a second Cloudflare Tunnel (`cloudflared-supabase.service` → `http://localhost:8000`). The stack is the upstream self-hosted Docker Compose release v0.8.6 in `~/supabase-project`; the agent only documents it and never changes it. Details, ports and the known risks are in [`CONTEXT.md`](CONTEXT.md#self-hosted-supabase).
 
 ![Router's Private Network table: only the jarvis-agent row, Static at 192.168.0.84, MAC 8e:2b:14:19:07:1c](public/network.png)
 

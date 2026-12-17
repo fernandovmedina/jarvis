@@ -286,6 +286,8 @@ cat <<EOF
   6. hermes mcp add github  --command \$HOME/.local/bin/github-mcp-stdio
      hermes mcp add context7 --url https://mcp.context7.com/mcp
   7. restore ~/.agent from the backup, then: reload the gateway service from a shell of your own
+  8. self-hosted Supabase (optional, owner-managed): follow installation/README.md section 14;
+     it is a docker compose stack in ~/supabase-project plus cloudflared-supabase.service
 
 Verify everything with the checklist at the end of installation/README.md.
 EOF

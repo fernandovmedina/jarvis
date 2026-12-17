@@ -48,6 +48,8 @@ Versions verified on the running host; pin them when reproducing.
 | Hermes Agent | 0.23.3 | official installer |
 | Node | 26.12.1 | bundled under `~/.hermes/tools` |
 | pnpm | 12.15.0 | bundled under `~/.hermes/tools` |
+| Supabase self-hosted | v0.8.6 (Compose) | upstream `supabase/supabase` release |
+| supabase/postgres | 17.6.1.136 | Docker image used by the stack |
 
 Node and pnpm are not system packages: the Hermes installer manages them inside `~/.hermes/tools`
 and puts them on the service `PATH`. Do not install a second Node from dnf — the agent picks the
@@ -77,6 +79,9 @@ bundled one.
 └── skills/                     installed skills
 
 ~/workspace/<account>/<web|apps>/<repo>    clones, one layout for every account
+
+~/supabase-project/             self-hosted Supabase deployment (docker-compose.yml, .env, volumes)
+~/supabase/                     upstream supabase/supabase clone (tag self-hosted/v0.8.6)
 ```
 
 ## 4. Base packages
@@ -323,7 +328,36 @@ Scripts referenced by cron must live in `~/.hermes/scripts/` (relative path), or
 absolute path from an agent job. `systemd-run --user` is how the wake-up job detaches itself from
 the cron session so the loop outlives it.
 
-## 14. Manual steps (cannot be scripted)
+## 14. Self-hosted Supabase (owner-managed)
+
+A self-hosted Supabase stack runs on the box and is published at `https://supabase.fervazquezdev.com`.
+The owner installed it by hand on 2026-12-17 from the upstream Compose release; `install.sh` does
+not create it, and the agent documents it without modifying it.
+
+```bash
+# upstream reference clone
+git clone --depth 1 --branch self-hosted/v0.8.6 https://github.com/supabase/supabase.git ~/supabase
+
+# deployment directory (compose file + .env + volumes)
+mkdir -p ~/supabase-project && cp ~/supabase/docker/docker-compose.yml ~/supabase-project/
+cp ~/supabase/docker/.env.example ~/supabase-project/.env    # then set keys, passwords, URLs
+cd ~/supabase-project && sudo docker compose up -d
+```
+
+| Item | Value |
+|---|---|
+| Deployment | `~/supabase-project` — `docker-compose.yml`, `.env`, volumes (not a git repository) |
+| Services | `studio`, `api-gw` (Envoy), `auth` (GoTrue), `rest` (PostgREST), `realtime`, `storage`, `imgproxy`, `meta`, `functions` (Edge Runtime), `db` (PostgreSQL 17), `supavisor`, `db-config`, `deno-cache` |
+| Ports | `0.0.0.0`: `8000` gateway, `5432` Postgres, `6543` transaction pooler; `127.0.0.1`: `20241`, `20242` |
+| Tunnel | `/etc/systemd/system/cloudflared-supabase.service`, `ExecStart=/usr/local/bin/cloudflared --no-autoupdate tunnel run --token-file /etc/cloudflared/supabase.token`; token `root:root 0600`; tunnel ID `2f8d6271-673d-4d8d-bbec-e2b2ba7a80b7`; ingress `supabase.fervazquezdev.com → http://localhost:8000` + `http_status:404` |
+| Env (non-secret) | `API_EXTERNAL_URL=https://supabase.fervazquezdev.com/auth/v1`, `POSTGRES_PORT=5432`, `POOLER_PROXY_PORT_TRANSACTION=6543`, `SITE_URL=http://192.168.0.84:3000`, `DISABLE_SIGNUP=false`; keys, passwords and JWTs live only in `~/supabase-project/.env` |
+| Footprint | ~1.5 GB RSS of the 3.4 GB RAM (≈990 MB left available at idle); ~11 GB of disk |
+
+Verified 2026-12-17: `GET /auth/v1/health` with the `apikey` header returns `200`;
+`GET /rest/v1/` with the anon JWT returns `403 RBAC: access denied` (Envoy refusing that path);
+`GET /` (Studio) returns `401` with a basic-auth challenge. Logs: `journalctl -u cloudflared-supabase -f`.
+
+## 15. Manual steps (cannot be scripted)
 
 1. `hermes setup` — model, provider, API keys.
 2. `sudo cloudflared service install <TUNNEL_TOKEN>` — token comes from the dashboard.
@@ -332,7 +366,7 @@ the cron session so the loop outlives it.
 5. Restore `~/.agent` and restart the gateway.
 6. Telegram: create the bot, put the token in `.env`, set `TELEGRAM_ALLOWED_USERS` to the owner.
 
-## 15. Verification checklist
+## 16. Verification checklist
 
 ```bash
 # system
@@ -366,12 +400,17 @@ hermes cron list
 systemctl --user is-active hermes-gateway.service
 loginctl show-user "$USER" -p Linger
 
+# supabase (self-hosted)
+systemctl is-active cloudflared-supabase
+journalctl -u cloudflared-supabase --no-pager | grep 'Updated to new configuration' | tail -1
+curl -s -o /dev/null -w '%{http_code}\n' -H "apikey: $ANON_KEY" https://supabase.fervazquezdev.com/auth/v1/health   # 200
+
 # audio
 amixer -c 1 sget Master | tail -1
 grep -A3 'Speaker Playback Volume' /proc/asound/card1/codec#0 | grep 'Amp-Out vals'
 ```
 
-## 16. Known gaps
+## 17. Known gaps
 
 - **Audio ACL is not persistent.** `/dev/snd/*` ACLs vanish on reboot; a udev rule is required for
   unattended playback.
@@ -381,5 +420,9 @@ grep -A3 'Speaker Playback Volume' /proc/asound/card1/codec#0 | grep 'Amp-Out va
   validated by dry runs (`DRY=1`) and by a kill-switch test, not by automated tests.
 - **Docker is installed but the agent does not use it yet**; the daemon is enabled, so containers
   can publish ports and would be affected by the firewall rules, not by the zone's `ssh` allowance.
+- **The self-hosted Supabase stack is not scripted.** It was installed by hand; `/etc/systemd/system/cloudflared-supabase.service` and `/etc/cloudflared/supabase.token` were created manually, so a rebuild must follow §14.
+- **Supabase exposes more than its tunnel.** `docker compose` publishes `5432`, `6543` and `8000` on `0.0.0.0`, and Docker's own nftables rules bypass the firewalld `FedoraServer` zone (ssh + dhcpv6-client). Whether those ports answer from the LAN has not been tested — check with `nc -z 192.168.0.84 5432` from another host.
+- **`~/supabase-project/.env` is mode 0644.** It holds the Postgres password, JWT keys and the service-role key; it should be `0600`.
+- **RAM headroom is now thin.** The Supabase stack uses about 1.5 GB of the 3.4 GB; about 990 MB stay available at idle.
 - **`cloudflared` is not in every Fedora release's repos.** The fallback in `install.sh` installs
   Cloudflare's RPM directly.
