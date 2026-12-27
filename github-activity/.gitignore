@@ -1,0 +1,4 @@
+.env
+tunnel.env
+secrets/
+/server

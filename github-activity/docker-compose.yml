@@ -1,0 +1,77 @@
+# No service publishes a port: the only way in is the Cloudflare tunnel, and
+# the tunnel container cannot reach the database.
+name: github-activity
+
+x-common: &common
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }
+
+services:
+  db:
+    <<: *common
+    image: postgres:17-alpine
+    command: ["-c", "shared_buffers=32MB", "-c", "max_connections=20", "-c", "log_min_error_statement=panic", "-c", "log_error_verbosity=terse"]
+    environment:
+      POSTGRES_DB: activity
+      POSTGRES_USER: activity_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes: ["db:/var/lib/postgresql/data"]
+    networks: [data]
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "activity_owner", "-d", "activity"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  migrate:
+    image: postgres:17-alpine
+    restart: "no"
+    environment:
+      PGHOST: db
+      PGDATABASE: activity
+      PGUSER: activity_owner
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      WRITER_PASSWORD: ${WRITER_PASSWORD:?}
+      READER_PASSWORD: ${READER_PASSWORD:?}
+    entrypoint: ["sh", "-ec"]
+    command:
+      - for f in /migrations/*.sql; do psql -q -v writer_password="$$WRITER_PASSWORD" -v reader_password="$$READER_PASSWORD" -f "$$f"; done
+    volumes: ["./migrations:/migrations:ro,z"]
+    networks: [data]
+    depends_on: { db: { condition: service_healthy } }
+
+  server:
+    <<: *common
+    build: .
+    image: github-activity:local
+    environment:
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?}
+      ACTIVITY_LOGINS: ${ACTIVITY_LOGINS:?}
+      WRITER_DATABASE_URL: postgres://activity_writer:${WRITER_PASSWORD:?}@db:5432/activity?sslmode=disable
+      READER_DATABASE_URL: postgres://activity_reader:${READER_PASSWORD:?}@db:5432/activity?sslmode=disable
+      GOMEMLIMIT: 96MiB
+    read_only: true
+    cap_drop: [ALL]
+    networks: [data, edge]
+    mem_limit: 128m
+    depends_on: { migrate: { condition: service_completed_successfully } }
+
+  tunnel:
+    <<: *common
+    image: cloudflare/cloudflared:latest
+    command: ["tunnel", "--no-autoupdate", "run"]
+    env_file: [tunnel.env]
+    read_only: true
+    cap_drop: [ALL]
+    networks: [edge]
+    mem_limit: 128m
+    depends_on: { server: { condition: service_healthy } }
+
+networks:
+  data: { internal: true }
+  edge: {}
+
+volumes:
+  db:

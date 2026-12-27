@@ -1,0 +1,10 @@
+[Unit]
+Description=Add missing GitHub webhooks and resend failed deliveries
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/services/github-activity
+ExecStart=%h/services/github-activity/scripts/webhooks.sh sync
+ExecStart=%h/services/github-activity/scripts/webhooks.sh redeliver
+TimeoutStartSec=10min
