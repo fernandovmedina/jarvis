@@ -84,6 +84,8 @@ From the Mac, `ssh jarvis` connects without a password (`~/.ssh/config`: `Host j
 
 The server keeps `192.168.0.84` on Wi-Fi: in the router's Private Network table the `jarvis-agent` entry was switched from DHCP to **Static**, reserving that address for its MAC (screenshot: `public/network.png`). The server itself still asks for its address over DHCP; the router always hands back the same one, so `ssh jarvis` keeps working. The MAC is locally administered (NetworkManager's per-network address), so if it ever changes the reservation must be updated. Remote access from outside the home goes through a Cloudflare Tunnel, which also lets GitHub webhooks reach the server for the portfolio workflow without opening router ports.
 
+> **Checked 2026-12-27:** the two tunnels and the Supabase stack described below are no longer on the server. The `cloudflared` package, its units and `~/supabase-project` are gone, and the Cloudflare account had no tunnels. The only tunnel now is the one in [GitHub activity pipeline](#github-activity-pipeline). `fernandovmedina` is in the `docker` group, so `docker` works without `sudo`.
+
 ### Cloudflare Tunnel
 
 - **Client:** `cloudflared` 2026.11.1 (RPM `cloudflared-2026.11.1-1.x86_64`), binary `/usr/bin/cloudflared`; `/usr/local/sbin/cloudflared` is a symlink to it.
@@ -129,6 +131,20 @@ Owner-managed installation, running since 2026-12-17. It hosts the Minuteko data
 | Verified 2026-12-17 | `GET /auth/v1/health` with the `apikey` header → `200`; `GET /rest/v1/` with the anon JWT → `403 RBAC: access denied` (Envoy denying that path, not a dead route); `GET /` (Studio) → `401` basic-auth challenge — the dashboard credentials are the ones in `.env` |
 | Operate | `cd ~/supabase-project && sudo docker compose ps` / `sudo docker compose logs -f`; the agent user is not in the `docker` group |
 | Known risk | `~/supabase-project/.env` is mode `0644` (world-readable) and holds the Postgres password, JWT keys and service-role key — should be `0600`; the compose file also publishes `5432`/`6543`/`8000` on `0.0.0.0` (see Firewall → Exposure) |
+
+### GitHub activity pipeline
+
+Feeds the "Recent Activity" section of the portfolio. Source and operating guide: `github-activity/` in this repo.
+
+| Item | Value |
+|---|---|
+| Deployment | `~/services/github-activity`, Docker Compose: `server` (Go), `db` (PostgreSQL 17), `tunnel` (cloudflared). About 45 MB of RAM, no published ports |
+| Tunnel | `github-activity`, ID `82731ea2-5445-4d5a-b7d3-a643d1c6fbb5`, managed in the Cloudflare dashboard |
+| Public URLs | `https://hooks.fervzqz.tech/webhooks/github` (GitHub only, signed) and `https://activity.fervzqz.tech/v1/activity` (read-only) |
+| Secrets | `.env` and `tunnel.env` in the deployment directory, mode 600 |
+| Webhooks | One in each non-archived repository of `fernandovmedina` (28 on 2026-12-27); events `push`, `pull_request`, `repository` |
+| Upkeep | `github-activity-webhooks.timer` (user unit, hourly) adds the webhook to new repositories and resends failed deliveries, using `gh` |
+| Privacy | Private repositories are stored only as type, action and time |
 
 ## Stability
 
@@ -254,10 +270,10 @@ Traps:
 
 ## Work remaining
 
-- **Network:** review firewalld rules; decide whether the tunnel should expose anything besides SSH (e.g. a webhook endpoint for GitHub pushes).
+- **Network:** review firewalld rules; recreate the SSH tunnel if remote access is still wanted (see the 2026-12-27 note).
 - **Models:** set `deepseek-v4-pro` as the fallback instead of a second `deepseek-v4-flash`; remove unused OpenAI/OpenRouter keys from `~/.hermes/.env`; delete the old `~/secrets` folder.
 - **Context files:** update `TOOLS.md` (still lists the old OpenAI model); remove `chat.db` and its mention in `AGENT.md`; restart the gateway and confirm it answers as Jarvis.
-- **GitHub:** log in both accounts in `gh`; set up GitHub webhooks (through the tunnel) or a scheduled check so Jarvis sees new pushes; give the portfolio-sync skill the portfolio repo name.
+- **GitHub:** log in both accounts in `gh`; give the portfolio-sync skill the portfolio repo name.
 - **Google:** the personal account is connected (Gmail, Calendar, Drive, Sheets, Docs, Contacts); connect the business account when a task needs it and create the finance Google Sheet plus the local SQLite schema.
 - **Assistant behavior:** morning briefing, 60/30/5-minute event reminders, agenda change alerts (Hermes cron jobs).
 - **Supabase (self-hosted):** chmod `~/supabase-project/.env` to `0600` (it is world-readable today); confirm from another LAN host whether `5432`/`6543`/`8000` are reachable (Docker bypasses the firewalld zone); decide whether Studio (`/`) and the pooler should stay published on all interfaces; add a backup for the Supabase volumes.
