@@ -1,5 +1,7 @@
 # Jarvis
 
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together.
+
 A personal AI assistant that runs 24/7 on an old Surface Pro 3 at home and is reachable over Telegram, voice and SSH. The same machine hosts the pipeline that shows my GitHub activity on my portfolio.
 
 This repository holds the code written for the server, the scripts to rebuild it and its documentation. The assistant itself is [Hermes Agent](https://github.com/NousResearch/hermes-agent), configured with text files that live only on the server.
