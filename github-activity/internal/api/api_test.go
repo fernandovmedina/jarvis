@@ -31,6 +31,7 @@ func get(f *fakeLister, url string) *httptest.ResponseRecorder {
 }
 
 func TestPages(t *testing.T) {
+	// Same timestamp on both rows, so the cursor has to carry the id too.
 	at := time.Date(2026, 12, 26, 20, 30, 0, 0, time.UTC)
 	f := &fakeLister{rows: []store.Row{{ID: "11111111-1111-1111-1111-111111111111", Timestamp: at}, {ID: "22222222-2222-2222-2222-222222222222", Timestamp: at}}}
 	var p page

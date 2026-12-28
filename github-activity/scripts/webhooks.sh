@@ -14,11 +14,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 URL="https://hooks.fervzqz.tech/webhooks/github"
 
+# Archived repositories are read-only and never push, so leave them out.
 repos() {
   gh api --paginate 'user/repos?per_page=100&affiliation=owner' \
     --jq '.[] | select(.archived | not) | [.full_name, .visibility] | @tsv'
 }
+# Matched by URL, so webhooks from other services are never touched.
 hook_id() { gh api --paginate "repos/$1/hooks" --jq ".[] | select(.config.url == \"$URL\") | .id"; }
+# This output ends up in the systemd journal, keep private names out of it.
 label() { if [ "$2" = public ]; then echo "$1"; else echo "(private repository)"; fi; }
 
 sync() {
@@ -38,6 +41,7 @@ JSON
 
 redeliver() {
   local since
+  # GNU date syntax. This runs on the server, it won't work on macOS.
   since=$(date -u -d '3 days ago' +%Y-%m-%dT%H:%M:%SZ)
   while IFS=$'\t' read -r repo vis; do
     for hook in $(hook_id "$repo"); do

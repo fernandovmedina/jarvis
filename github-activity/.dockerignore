@@ -1,3 +1,4 @@
+# Secrets, plus files the image doesn't need.
 .env
 tunnel.env
 secrets/

@@ -20,8 +20,10 @@ const (
 	maxLimit     = 50
 )
 
+// Checked here so a bad cursor is a 400 and not a Postgres cast error.
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
+// Lister is what the handler needs from the store. Tests use a fake.
 type Lister interface {
 	List(ctx context.Context, before *store.Cursor, limit int) ([]store.Row, error)
 }
@@ -32,8 +34,9 @@ type Handler struct {
 }
 
 type page struct {
-	Items      []store.Row `json:"items"`
-	NextCursor *string     `json:"next_cursor"`
+	Items []store.Row `json:"items"`
+	// Null on the last page.
+	NextCursor *string `json:"next_cursor"`
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +60,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		before = c
 	}
 
+	// Ask for one extra row to know if there is another page without a COUNT.
 	rows, err := h.Store.List(r.Context(), before, limit+1)
 	if err != nil {
 		h.Log.Error("list failed", "reason", err.Error())
@@ -69,13 +73,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		next := encode(rows[limit-1])
 		out.NextCursor = &next
 	}
+	// A nil slice encodes as null, and the frontend expects an array.
 	if out.Items == nil {
 		out.Items = []store.Row{}
 	}
+	// 30 seconds still feels live and takes most of the repeated traffic.
 	w.Header().Set("Cache-Control", "public, max-age=30")
 	write(w, http.StatusOK, out)
 }
 
+// The cursor is just "timestamp|id". Base64 keeps it URL-safe and hints that
+// clients shouldn't build their own.
 func encode(r store.Row) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(r.Timestamp.Format(time.RFC3339Nano) + "|" + r.ID))
 }
@@ -93,6 +101,7 @@ func decode(s string) (*store.Cursor, bool) {
 	return &store.Cursor{Time: t, ID: id}, true
 }
 
+// Errors must not be cached, or a short outage would outlive itself.
 func fail(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Cache-Control", "no-store")
 	write(w, code, map[string]string{"error": msg})

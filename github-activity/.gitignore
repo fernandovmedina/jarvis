@@ -1,4 +1,6 @@
+# Secrets live only on the server.
 .env
 tunnel.env
 secrets/
+# Local build output.
 /server

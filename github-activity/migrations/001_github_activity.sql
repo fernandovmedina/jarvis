@@ -34,7 +34,9 @@ CREATE TABLE IF NOT EXISTS github_activity (
   )
 );
 
+-- Same order as the feed query, so a page is a short index scan.
 CREATE INDEX IF NOT EXISTS github_activity_feed ON github_activity (occurred_at DESC, id DESC);
+-- Used by the redaction update. Private rows have no repository id, so skip them.
 CREATE INDEX IF NOT EXISTS github_activity_repository ON github_activity (repository_id) WHERE repository_id IS NOT NULL;
 
 -- What the public API may read: no delivery id, repository id or ingestion time.
@@ -42,11 +44,14 @@ CREATE OR REPLACE VIEW public_activity AS
   SELECT id, type, action, visibility, repository, message, title, sha, pr_number, url, occurred_at
   FROM github_activity;
 
+-- Postgres has no CREATE ROLE IF NOT EXISTS, hence the gexec trick.
+-- Passwords are set every time, so rotating one only takes a restart.
 SELECT 'CREATE ROLE activity_writer LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'activity_writer') \gexec
 SELECT 'CREATE ROLE activity_reader LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'activity_reader') \gexec
 ALTER ROLE activity_writer PASSWORD :'writer_password';
 ALTER ROLE activity_reader PASSWORD :'reader_password';
 
+-- Start from zero, then grant only what each role really uses.
 REVOKE ALL ON github_activity, public_activity FROM PUBLIC, activity_writer, activity_reader;
 GRANT INSERT ON github_activity TO activity_writer;
 -- Only for hiding a repository that became private.

@@ -5,6 +5,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=%h/services/github-activity
+# Run in order. If sync fails, redeliver waits for the next hour.
 ExecStart=%h/services/github-activity/scripts/webhooks.sh sync
 ExecStart=%h/services/github-activity/scripts/webhooks.sh redeliver
 TimeoutStartSec=10min

@@ -2,6 +2,7 @@
 # the tunnel container cannot reach the database.
 name: github-activity
 
+# Shared by everything that stays running. Logs are capped so they can't fill the disk.
 x-common: &common
   restart: unless-stopped
   security_opt: ["no-new-privileges:true"]
@@ -11,6 +12,8 @@ services:
   db:
     <<: *common
     image: postgres:17-alpine
+    # Small on purpose, this is a tiny table on a shared box. The log settings
+    # keep statements, and the values in them, out of the logs.
     command: ["-c", "shared_buffers=32MB", "-c", "max_connections=20", "-c", "log_min_error_statement=panic", "-c", "log_error_verbosity=terse"]
     environment:
       POSTGRES_DB: activity
@@ -25,6 +28,7 @@ services:
       timeout: 3s
       retries: 10
 
+  # Runs once per start and exits. The server waits until it finishes.
   migrate:
     image: postgres:17-alpine
     restart: "no"
@@ -37,6 +41,7 @@ services:
       READER_PASSWORD: ${READER_PASSWORD:?}
     entrypoint: ["sh", "-ec"]
     command:
+      # $$ is compose escaping for a single $.
       - for f in /migrations/*.sql; do psql -q -v writer_password="$$WRITER_PASSWORD" -v reader_password="$$READER_PASSWORD" -f "$$f"; done
     volumes: ["./migrations:/migrations:ro,z"]
     networks: [data]
@@ -51,9 +56,11 @@ services:
       ACTIVITY_LOGINS: ${ACTIVITY_LOGINS:?}
       WRITER_DATABASE_URL: postgres://activity_writer:${WRITER_PASSWORD:?}@db:5432/activity?sslmode=disable
       READER_DATABASE_URL: postgres://activity_reader:${READER_PASSWORD:?}@db:5432/activity?sslmode=disable
+      # A bit under mem_limit, so the GC reacts before the OOM killer does.
       GOMEMLIMIT: 96MiB
     read_only: true
     cap_drop: [ALL]
+    # The only container on both networks.
     networks: [data, edge]
     mem_limit: 128m
     depends_on: { migrate: { condition: service_completed_successfully } }
@@ -70,6 +77,7 @@ services:
     depends_on: { server: { condition: service_healthy } }
 
 networks:
+  # internal means no route out: the database can't reach the internet.
   data: { internal: true }
   edge: {}
 

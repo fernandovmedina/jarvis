@@ -3,7 +3,9 @@ Description=Hourly GitHub webhook upkeep
 
 [Timer]
 OnCalendar=hourly
+# No need to hit the GitHub API at the top of the hour with everyone else.
 RandomizedDelaySec=5min
+# Catch up after boot if the server was off.
 Persistent=true
 
 [Install]

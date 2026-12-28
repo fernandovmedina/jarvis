@@ -40,6 +40,7 @@ func sign(body string) string {
 	return "sha256=" + hex.EncodeToString(m.Sum(nil))
 }
 
+// send makes a valid signed request. edit can then break one header at a time.
 func send(st *fakeStore, body string, edit func(http.Header)) (*httptest.ResponseRecorder, string) {
 	var logs bytes.Buffer
 	h := &Handler{Secret: []byte(secret), Sanitizer: activity.NewSanitizer([]string{"owner"}), Store: st, Log: slog.New(slog.NewJSONHandler(&logs, nil))}

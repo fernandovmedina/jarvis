@@ -24,6 +24,7 @@ const (
 	// PrivateRepository replaces the name of every private repository.
 	PrivateRepository = "Private repository"
 
+	// Same limit as the CHECK constraints in the migration. Change both.
 	maxTextRunes = 200
 	maxCommits   = 100
 )
@@ -54,9 +55,12 @@ type Result struct {
 	RedactRepositoryID *int64
 }
 
+// The payload structs only declare the fields we use. GitHub sends a lot more,
+// and whatever isn't listed here never makes it out of json.Unmarshal.
 type repository struct {
-	ID         int64  `json:"id"`
-	FullName   string `json:"full_name"`
+	ID       int64  `json:"id"`
+	FullName string `json:"full_name"`
+	// A pointer, to tell "false" apart from "not there".
 	Private    *bool  `json:"private"`
 	Visibility string `json:"visibility"`
 }
@@ -102,8 +106,10 @@ type repositoryPayload struct {
 }
 
 var (
+	// These values end up in URLs, so check their shape before using them.
 	repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$`)
-	fullSHA  = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+	// 40 hex characters for SHA-1, 64 for SHA-256 repositories.
+	fullSHA = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 	// Merges already appear as merged pull requests.
 	mergeCommit = regexp.MustCompile(`^Merge (pull request|branch|branches|remote-tracking branch|tag|commit) `)
 )
@@ -111,13 +117,15 @@ var (
 // Sanitizer builds feed entries for the activity of the given accounts.
 type Sanitizer struct {
 	logins map[string]bool
-	now    func() time.Time
+	// Replaced in tests.
+	now func() time.Time
 }
 
 func NewSanitizer(logins []string) *Sanitizer {
 	m := make(map[string]bool, len(logins))
 	for _, l := range logins {
 		if l = strings.ToLower(strings.TrimSpace(l)); l != "" {
+			// GitHub logins are case-insensitive.
 			m[l] = true
 		}
 	}
@@ -177,12 +185,14 @@ func (s *Sanitizer) push(body []byte) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	// Deleting a branch or pushing a tag also fires a push event.
 	if p.Deleted || !strings.HasPrefix(p.Ref, "refs/heads/") {
 		return Result{}, nil
 	}
 
 	commits := p.Commits
 	if len(commits) > maxCommits {
+		// Keep the newest ones, they come oldest first.
 		commits = commits[len(commits)-maxCommits:]
 	}
 	var res Result
@@ -204,6 +214,7 @@ func (s *Sanitizer) push(body []byte) (Result, error) {
 			return Result{}, fmt.Errorf("%w: malformed commit timestamp", ErrInvalid)
 		}
 		at = s.clamp(at)
+		// Private commits stop here. Only the time goes into the entry.
 		if !public {
 			res.Items = append(res.Items, privateItem(TypeCommit, nil, at))
 			continue
@@ -214,6 +225,7 @@ func (s *Sanitizer) push(body []byte) (Result, error) {
 		item := publicItem(TypeCommit, nil, p.Repository, at)
 		item.Message = ptr(firstLine(c.Message))
 		item.SHA = ptr(c.ID[:7])
+		// Build the URL ourselves instead of trusting the one in the payload.
 		item.URL = ptr("https://github.com/" + p.Repository.FullName + "/commit/" + c.ID)
 		res.Items = append(res.Items, item)
 	}
@@ -241,6 +253,7 @@ func (s *Sanitizer) pullRequest(body []byte) (Result, error) {
 		action, at = "opened", pr.CreatedAt
 	case "reopened":
 		action, at = "reopened", pr.UpdatedAt
+	// GitHub has no "merged" action, it's a close with merged set to true.
 	case "closed":
 		action, at = "closed", pr.ClosedAt
 		if pr.Merged {
@@ -249,6 +262,7 @@ func (s *Sanitizer) pullRequest(body []byte) (Result, error) {
 	default: // edited, synchronize, labeled... are noise in a timeline.
 		return Result{}, nil
 	}
+	// The sender is whoever did the action, not the author of the pull request.
 	if !s.logins[strings.ToLower(p.Sender.Login)] {
 		return Result{}, nil
 	}
@@ -293,6 +307,7 @@ func (s *Sanitizer) clamp(t time.Time) time.Time {
 }
 
 func firstLine(s string) string {
+	// Same idea as git log --oneline: the subject is enough for a feed.
 	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
 	s = strings.Map(func(r rune) rune {
 		// Cf covers bidi overrides and zero-width characters.
@@ -302,10 +317,12 @@ func firstLine(s string) string {
 		return r
 	}, s)
 	s = strings.TrimSpace(s)
+	// Count runes, not bytes, or an accented character could be cut in half.
 	if r := []rune(s); len(r) > maxTextRunes {
 		s = strings.TrimSpace(string(r[:maxTextRunes-1])) + "…"
 	}
 	return s
 }
 
+// ptr is for optional fields, since Go can't take the address of a literal.
 func ptr[T any](v T) *T { return &v }

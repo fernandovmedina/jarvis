@@ -21,6 +21,8 @@ type Writer struct{ Pool *pgxpool.Pool }
 // makes GitHub redeliveries harmless.
 func (w Writer) Save(ctx context.Context, delivery string, res activity.Result) error {
 	err := pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
+		// Repository went private or was deleted: wipe the details but keep the
+		// rows, so the timeline doesn't get holes.
 		if id := res.RedactRepositoryID; id != nil {
 			if _, err := tx.Exec(ctx, `
 				UPDATE github_activity
@@ -30,6 +32,8 @@ func (w Writer) Save(ctx context.Context, delivery string, res activity.Result) 
 				return err
 			}
 		}
+		// i is the position inside the delivery. It's stable because the same
+		// payload always gives the same items in the same order.
 		for i, it := range res.Items {
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO github_activity
@@ -72,11 +76,14 @@ type Cursor struct {
 
 // List returns up to limit rows, newest first, with the id as tiebreak.
 func (r Reader) List(ctx context.Context, before *Cursor, limit int) ([]Row, error) {
+	// Nil parameters become NULL, so one query covers the first page and the rest.
 	var at *time.Time
 	var id *string
 	if before != nil {
 		at, id = &before.Time, &before.ID
 	}
+	// Keyset pagination: new entries arrive at the top all the time, and OFFSET
+	// would repeat rows between pages.
 	rows, err := r.Pool.Query(ctx, `
 		SELECT id::text, type, action, visibility, repository, message, title, sha, pr_number, url, occurred_at
 		FROM public_activity
@@ -89,6 +96,7 @@ func (r Reader) List(ctx context.Context, before *Cursor, limit int) ([]Row, err
 	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Row, error) {
 		var v Row
 		err := row.Scan(&v.ID, &v.Type, &v.Action, &v.Visibility, &v.Repository, &v.Message, &v.Title, &v.SHA, &v.PRNumber, &v.URL, &v.Timestamp)
+		// pgx returns local time. The API always speaks UTC.
 		v.Timestamp = v.Timestamp.UTC()
 		return v, err
 	})

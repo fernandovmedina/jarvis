@@ -92,6 +92,7 @@ func TestDatabase(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), leak) {
 		t.Errorf("private row with a message: %v", err)
 	}
+	// Each of these must fail with permission denied.
 	for name, q := range map[string]func() error{
 		"reader reads the table": func() error { _, e := r.Pool.Exec(ctx, "SELECT delivery_id FROM github_activity"); return e },
 		"reader writes":          func() error { _, e := r.Pool.Exec(ctx, "DELETE FROM public_activity"); return e },
