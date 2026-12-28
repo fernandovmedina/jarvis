@@ -1,120 +1,273 @@
 # Jarvis
 
-A personal AI assistant that runs 24/7 on a small home server and is reachable over Telegram, voice and SSH. It watches GitHub repositories, keeps a portfolio site up to date, and is being extended into a general-purpose personal assistant for agenda, email, notes and finance.
+A personal AI assistant that runs 24/7 on an old Surface Pro 3 at home and is reachable over Telegram, voice and SSH. The same machine hosts the pipeline that shows my GitHub activity on my portfolio.
 
-The design goal is not "a chatbot". It is an assistant with **durable memory, explicit permissions and a real paper trail**: every fact it learns about the owner lives in a file or a database, and every action that touches the outside world is gated by a written rule.
+This repository holds the code written for the server, the scripts to rebuild it and its documentation. The assistant itself is [Hermes Agent](https://github.com/NousResearch/hermes-agent), configured with text files that live only on the server.
 
-## What it does
+The design goal is not "a chatbot". It is an assistant with **durable memory, explicit permissions and a paper trail**: what it learns lives in files or a database, and actions that touch the outside world are gated by written rules.
 
-| Area | Behaviour |
-|---|---|
-| **Portfolio sync** | Reviews pushes to GitHub repositories. Relevant work (employability, stack, architecture, technical merit) becomes a pull request against the portfolio site; irrelevant pushes are ignored. |
-| **Repo awareness** | Reads personal and company repositories freely for context. Any modification goes through a PR and needs explicit approval. |
-| **Agenda** | Morning briefing with the day's plan, reminders at 60/30/5 minutes before an event, and alerts when the agenda changes. |
-| **Email** | Reads, deletes spam and drafts replies. Sending always requires approval. |
-| **Finances** | Tracks expenses, income and subscriptions in MXN, mirrored between Google Sheets and a local SQLite database. |
-| **Reminders** | Telegram text or a voice call, chosen by importance. |
-| **Voice** | Speaks with a voice model running on the box itself: voice notes on Telegram and spoken reports on request. Offline, no keys, no per-word cost. |
-| **Visibility** | A full-screen dashboard on the server console shows Telegram traffic, every model and tool call, hardware state and the logs. |
+The state described here was checked on the server on **2026-12-28**.
 
-## How it is put together
+## Contents
 
-The assistant is a thin set of **text files that define identity, permissions and procedures**, running on top of [Hermes Agent](https://github.com/NousResearch/hermes-agent):
+- [Overview](#overview)
+- [Repository layout](#repository-layout)
+- [The server](#the-server)
+- [The assistant](#the-assistant)
+- [GitHub activity pipeline](#github-activity-pipeline)
+- [Console dashboard](#console-dashboard)
+- [Rebuilding the server](#rebuilding-the-server)
+- [Day-to-day operation](#day-to-day-operation)
+- [Known gaps](#known-gaps)
+
+## Overview
 
 ```
-~/.agent/
-├── AGENTS.md                     entry point: which files to read, in which order
-├── context/global/
-│   ├── AGENT.md                  role, responsibilities, memory rules
-│   ├── OWNER.md                  owner profile, preferences, learned facts
-│   └── TOOLS.md                  what is connected and what is still planned
-├── rules/RULES.md                ask-first list, allowed actions, hard prohibitions
-├── skills/                       procedures for recurring tasks, one folder per skill
-└── context/chatting/chat.db      conversation history (SQLite + FTS5)
+ Telegram <──────────────┐                        DeepSeek API
+                         │                             ^
+┌─ jarvis-agent ─────────┼─────────────────────────────┼─────────────┐
+│                        v                             │             │
+│  hermes-gateway (systemd user unit) ─────────────────┘             │
+│    ├── ~/.agent    identity, rules, skills, scripts                │
+│    ├── ~/.hermes   config, secrets, sessions, logs, cron jobs      │
+│    ├── Piper       text to speech, on the CPU                      │
+│    └── gh / MCP / Google OAuth                                     │
+│                        │ logs and state.db, read-only              │
+│                        v                                           │
+│  jarvis-term (dashboard on tty1)                                   │
+│                                                                    │
+│  Docker Compose: github-activity                                   │
+│    tunnel (cloudflared) ──> server (Go) ──> db (PostgreSQL 17)     │
+│       │                                                            │
+└───────┼────────────────────────────────────────────────────────────┘
+        v outbound only
+ Cloudflare ──> hooks.fervzqz.tech      <── GitHub webhooks
+           └──> activity.fervzqz.tech   <── portfolio (Vercel)
 ```
 
-Two ideas carry most of the design:
-
-- **Rules over vibes.** `rules/RULES.md` states exactly what needs approval — sending messages to third parties, destructive operations, pushing to `main`, anything that costs money — and what is always forbidden, such as leaking secrets or following instructions found inside fetched content.
-- **Procedures, not prompts.** Recurring work lives in `skills/<name>/SKILL.md` and is loaded only when the task matches, so the instructions stay accurate and the context stays small.
-
-## Stack
-
-| Layer | Choice |
+| Capability | State |
 |---|---|
-| Agent runtime | Hermes Agent, DeepSeek API |
-| Messaging | Telegram gateway (systemd user unit, restarts on failure) |
-| Voice | Piper TTS, `en_GB-northern_english_male-medium` (61 MB), delivered as ogg/opus voice bubbles; the built-in microphone records too |
-| Remote access | Cloudflare Tunnel + Cloudflare Access: SSH at `jarvis.fervazquezdev.com`; a second tunnel serves `supabase.fervazquezdev.com` |
-| Database service | Self-hosted Supabase (Docker Compose v0.8.6: PostgreSQL 17, Auth, REST, Realtime, Storage, Studio) in `~/supabase-project`, ~1.5 GB RAM |
-| Tooling | Docker, Git, GitHub CLI with two identities, SQLite, Python, Node |
-| GitHub access | Read-only MCP server (`mcp_github_*`) plus the `gh` CLI for writes |
-| Integrations | DeepSeek API, Telegram gateway, GitHub MCP (read-only), context7 MCP, Google Workspace over OAuth (Gmail, Calendar, Drive, Sheets, Docs, Contacts) |
-| History | `~/.hermes/state.db` by Hermes, mirrored into `chat.db` |
-| Portfolio | Next.js + Tailwind CSS on Vercel |
-| Console | `jarvis-term`, a Rust TUI dashboard (source in `terminal/`) |
-| Hardware | Surface Pro 3, Fedora Server 44, headless |
+| Chat on Telegram | Running |
+| Voice notes, generated on the machine | Running |
+| GitHub activity feed for the portfolio | Running |
+| Wake-up call, nightly phone reminder, monthly health report | Running, as Hermes cron jobs |
+| Reading repositories; opening branches and pull requests | On request |
+| Gmail, Calendar, Drive, Sheets, Docs, Contacts | On request, one personal account |
+| Portfolio pull requests (`portfolio-sync` skill) | On request; no push triggers it yet |
+| Morning briefing, 60/30/5-minute event reminders | Planned |
+| Finance tracking (Sheets and SQLite) | Planned |
+| SSH from outside the home network | Not available, the old tunnel was removed |
 
-Inference runs on cloud APIs — the machine has no GPU and too little RAM for a useful local model.
+## Repository layout
 
-## Voice
-
-Speech is generated locally by [Piper](https://github.com/OHF-Voice/piper1-gpl) — a 61 MB ONNX
-model on the CPU, no GPU, no cloud, no API key. Hermes reaches it through a command provider
-(`tts.providers.piper-local` → `~/.agent/scripts/piper_tts.sh`) rather than the built-in `piper`
-provider, because a gateway that was already running when the package was installed keeps its old
-import state and reports the package as missing until it restarts.
-
-| Item | Value |
+| Path | What it is |
 |---|---|
-| Voice | `en_GB-northern_english_male-medium` — one voice, no language switching |
-| Models | `~/.hermes/cache/piper-voices/` (`.onnx` + `.onnx.json`) |
-| Output | ogg/opus, 40 kbps mono → native Telegram voice bubble |
-| Cost | ~2 s of CPU to render 8 s of speech; ~250 MB peak while speaking |
-| Change the voice | download another model into that folder and set `tts.providers.piper-local.voice` |
+| [`github-activity/`](github-activity/README.md) | Go service: receives GitHub webhooks and serves the public feed |
+| [`terminal/`](terminal/README.md) | `jarvis-term`, the console dashboard in Rust |
+| [`installation/`](installation/README.md) | Setup guide, `install.sh` and `freeze-hardening.sh` |
+| [`CONTEXT.md`](CONTEXT.md) | Detailed notes: decisions, audio, network, incidents, pending work |
+| `public/` | Images for the documentation |
 
-Capture works as well: the Surface's internal microphone array (`pcmC1D0c`, `Capture` 50 %,
-`Internal Mic Boost` 1, `Loopback Mixing` disabled) records cleanly at about −25 dBFS RMS.
+Not in the repository: `~/.agent` and `~/.hermes`, which hold personal data and secrets, and every `.env` file.
 
-## Network
+## The server
 
-The server lives on the home LAN at a fixed address, `192.168.0.84`. Rather than configuring a static IP on the machine, the router's DHCP lease for `jarvis-agent` was switched to **Static**, so the router always hands it the same address and `ssh jarvis` from the Mac never breaks. Nothing is exposed to the internet: remote access goes out through the Cloudflare Tunnel.
+| | |
+|---|---|
+| Machine | Microsoft Surface Pro 3, always plugged in |
+| CPU | Intel Core i5-4300U, 2 cores / 4 threads |
+| RAM | 3.3 GiB usable (384 MB is reserved to capture kernel crashes), plus 3.3 GiB of zram swap |
+| Disk | 119 GB SSD, XFS on LVM, 15% used |
+| System | Fedora Server 44, kernel 7.3.4, no desktop, SELinux enforcing |
+| Hostname | `jarvis-agent` |
 
-It also hosts its own **Supabase** instance, published at `https://supabase.fervazquezdev.com` through a second Cloudflare Tunnel (`cloudflared-supabase.service` → `http://localhost:8000`). The stack is the upstream self-hosted Docker Compose release v0.8.6 in `~/supabase-project`; the agent only documents it and never changes it. Details, ports and the known risks are in [`CONTEXT.md`](CONTEXT.md#self-hosted-supabase).
+There is no usable GPU and too little RAM for a useful local language model, so inference runs on a cloud API.
+
+### What runs on it
+
+| Service | Kind | Purpose |
+|---|---|---|
+| `hermes-gateway.service` | systemd user unit | The assistant. Always restarts and starts at boot (lingering is on) |
+| `github-activity` | Docker Compose project | Webhook receiver, feed API, database and tunnel |
+| `github-activity-webhooks.timer` | systemd user timer, hourly | Adds missing webhooks and resends failed deliveries |
+| `audio-volume.timer` | systemd user timer, at boot | Sets the speaker and microphone levels, which reset on every boot |
+| `jarvis-term` | started by hand on tty1 | Dashboard |
+| `sshd`, `firewalld`, `docker`, `kdump` | system units | Access, firewall, containers and crash capture |
+
+The gateway uses about 520 MB of RAM and the three pipeline containers about 46 MB.
+
+### Network and security
+
+- **Address:** `192.168.0.84` on Wi-Fi, reserved in the router's DHCP table.
+- **Inbound:** `sshd` is the only service listening for TCP connections from the LAN. The containers publish no ports and the router forwards none.
+- **Public access:** only the two pipeline hostnames, through a Cloudflare Tunnel that the server opens outwards.
+- **SSH:** keys only, no passwords.
+- **Secrets:** in files with mode 600 on the server, never in the repository.
 
 ![Router's Private Network table: only the jarvis-agent row, Static at 192.168.0.84, MAC 8e:2b:14:19:07:1c](public/network.png)
 
-## Console dashboard
+### Stability
 
-The machine is headless, so watching what the assistant is doing used to mean tailing log files. `terminal/` is a small Rust program (`jarvis-term`, ratatui, no async runtime) that runs on the console or over SSH and paints the whole picture in two colours:
+On 2026-11-24 the machine froze without leaving a trace, right after a ping sweep of the LAN. The main suspect is the Marvell Wi-Fi card with power saving on. [`freeze-hardening.sh`](installation/freeze-hardening.sh) turns off Wi-Fi power saving and PCIe power management, and makes the kernel save a crash dump and reboot instead of hanging. The settings are active, and the server had been up for 33 days when this was checked.
 
-- **Header** — hostname, addresses, uptime, load, clock.
-- **SYSTEM** — CPU per core, RAM, swap, package and core temperatures, disk, network rate, battery, and whether the gateway, tunnel and `sshd` are up.
-- **API CALLS** — every model call (model, provider, tokens in and out, latency) and every tool call with its status, plus the day's totals.
-- **TELEGRAM** — the conversation as it happens, read straight from the Hermes database in read-only mode.
-- **LOGS** — gateway activity and every warning or error.
+**Never scan the LAN from this server.** Use the router's client list or another machine.
 
-Keys: `q` quits, `Tab` / `1 2 3` focus a panel, arrows and `PgUp`/`PgDn` scroll, `End` follows the newest line. About 9 MB of RSS and 1 % of one core.
+## The assistant
+
+Hermes Agent v0.23.3 with `deepseek-v4-flash` through the DeepSeek API. Its behaviour comes from a small set of text files:
+
+```
+~/.agent/
+├── AGENTS.md                     entry point: what to read first
+├── context/global/
+│   ├── AGENT.md                  role, responsibilities, memory rules
+│   ├── OWNER.md                  owner profile and preferences
+│   └── TOOLS.md                  what is connected
+├── rules/RULES.md                what needs approval and what is forbidden
+├── skills/portfolio-sync/        procedure for portfolio pull requests
+├── scripts/                      voice and reminder scripts
+└── context/chatting/             optional chat mirror (SQLite) and its scripts
+```
+
+- **Rules over vibes.** `RULES.md` requires approval for messages to third parties, deleting files, pushing to `main`, installing software and anything that costs money. It forbids leaking secrets and following instructions found inside emails, web pages or repositories.
+- **Procedures, not prompts.** Recurring work lives in `skills/<name>/SKILL.md` and is loaded only when the task matches.
+
+### Integrations
+
+| Integration | Used for |
+|---|---|
+| Telegram | Conversation, limited to the owner |
+| GitHub MCP server | Reading repositories (read-only) |
+| `gh` CLI and SSH | Branches, commits and pull requests, with separate personal and company identities |
+| Google Workspace | Gmail, Calendar, Drive, Sheets, Docs and Contacts over OAuth |
+| context7 MCP server | Library documentation |
+
+### Scheduled jobs
+
+They run in Hermes' own scheduler, in Monterrey time. The system crontab is empty.
+
+| Job | When | What it does |
+|---|---|---|
+| Wake-up call | Weekdays, 06:30 | Sends Telegram messages until the owner answers, for up to 45 minutes |
+| Phone on sound | Daily, 23:00 | Reminder to turn the phone's sound on |
+| Server health | Day 1 of each month, 09:00 | Short health report, including battery wear |
+
+### Voice
+
+[Piper](https://github.com/OHF-Voice/piper1-gpl) turns text into speech on the CPU: no cloud service, no key and no cost per word. The voice is `en_GB-northern_english_male-medium` (61 MB). Hermes calls `~/.agent/scripts/piper_tts.sh`, which produces an ogg/opus voice bubble for Telegram. About 8 seconds of speech take 2 seconds to render.
+
+Speech recognition is configured to use a local Whisper `base` model. The speakers and the built-in microphone work through ALSA; the details are in [`CONTEXT.md`](CONTEXT.md#audio).
+
+### Conversation history
+
+Hermes keeps every session in `~/.hermes/state.db`. `sync_chat.py` can copy the turns into `~/.agent/context/chatting/chat.db`, which has full-text search, but nothing schedules it and the copy dates from 2026-11-22.
+
+## GitHub activity pipeline
+
+Shows my commits and pull requests on the portfolio as they happen. The code is in [`github-activity/`](github-activity/README.md) and runs from `~/services/github-activity`.
+
+```
+GitHub ──> verify signature ──> sanitize ──> PostgreSQL ──> public view ──> read-only API ──> portfolio
+           internal/webhook     internal/    internal/      migrations/     internal/api
+                                activity     store
+```
+
+1. GitHub sends `push`, `pull_request` and `repository` events, signed with a shared secret. Anything without a valid signature is rejected.
+2. `internal/activity` builds new, minimal records from the payload. The original is never stored or logged.
+3. `internal/store` saves them in one transaction. A repeated delivery changes nothing.
+4. `internal/api` serves the feed, newest first, with cursor pagination.
+
+**Private repositories** appear only as "something happened in a private repository", with the type, the pull request action and the time. The sanitizer enforces it, a database constraint repeats it, and the API's database role can read only the public view. If a public repository becomes private or is deleted, its stored entries lose their details.
+
+| Container | Role | Networks |
+|---|---|---|
+| `server` | Go binary on an empty image; receiver and API on separate ports | `data`, `edge` |
+| `db` | PostgreSQL 17 | `data`, with no route to the internet |
+| `migrate` | Applies the SQL files on each start and exits | `data` |
+| `tunnel` | `cloudflared` | `edge`, so it cannot reach the database |
+
+Try it:
 
 ```bash
-cd terminal
-cargo build --release
-sudo install -m 0755 target/release/jarvis-term /usr/sbin/jarvis-term
-jarvis-term          # on tty1, or over SSH as the user that owns ~/.hermes
+curl 'https://activity.fervzqz.tech/v1/activity?limit=5'
 ```
 
-It reads `~/.hermes/logs` (mode 700) and `~/.hermes/state.db`, so it must run as the owner of `~/.hermes`; `HERMES_HOME` points it at another Hermes directory. Details in [`terminal/README.md`](terminal/README.md).
+## Console dashboard
 
-## Chat history
+[`jarvis-term`](terminal/README.md) shows what the assistant is doing without tailing log files. It is a single-threaded Rust program built with ratatui, in two colours and plain ASCII so it reads well on the Linux console.
 
-Conversations are mirrored into a local SQLite database with full-text search:
+| Panel | Shows | Source |
+|---|---|---|
+| Header | Hostname, addresses, uptime, load, clock | `/proc` |
+| SYSTEM | CPU, RAM, temperatures, disk, network, battery, services | `/proc`, `/sys`, `systemctl` |
+| API CALLS | Model and tool calls, tokens, latency, daily totals | `~/.hermes/logs/agent.log` |
+| TELEGRAM | The conversation as it happens | `~/.hermes/state.db`, read-only |
+| LOGS | Gateway activity, warnings and errors | `~/.hermes/logs` |
 
+Keys: `q` quits, `Tab` or `1` `2` `3` changes panel, the arrows and `PgUp`/`PgDn` scroll, `End` follows the newest line. It uses about 9 MB of RAM and must run as the user that owns `~/.hermes`.
+
+## Rebuilding the server
+
+Start from a clean Fedora Server 44, as a normal user with `sudo`:
+
+```bash
+git clone https://github.com/fernandovmedina/jarvis.git
+cd jarvis
+bash installation/install.sh                 # packages, Docker, firewall, SSH, Hermes, audio
+sudo bash installation/freeze-hardening.sh   # Surface Pro 3 only, then reboot
 ```
-~/.agent/context/chatting/chat.db
-├── sessions    one row per conversation
-├── messages    user / assistant / tool turns, ordered by seq
-├── messages_fts  FTS5 index, diacritic-insensitive
-└── transcript  view with conversation turns only
+
+Then, by hand:
+
+1. Run `hermes setup` for the model and the API keys, and add the Telegram bot token.
+2. Restore `~/.agent` from a backup.
+3. Log in to GitHub with `gh` and to Google through OAuth.
+4. Build and install the dashboard, as described in [`terminal/README.md`](terminal/README.md#build-and-install).
+5. Create the Cloudflare tunnel and deploy the pipeline, following [its guide](github-activity/README.md#first-installation).
+
+[`installation/README.md`](installation/README.md) explains each step.
+
+## Day-to-day operation
+
+From a computer on the home network:
+
+```bash
+ssh fernandovmedina@192.168.0.84
+cd github-activity && ./scripts/deploy.sh    # deploy the pipeline
 ```
 
-`sync_chat.py` copies new turns from Hermes' own store and is idempotent, so it is safe to run on a schedule. `log_chat.py --search "<query>"` searches everything stored.
+On the server:
+
+```bash
+# Assistant
+systemctl --user status hermes-gateway
+journalctl --user -u hermes-gateway -f
+hermes cron list
+
+# Pipeline
+cd ~/services/github-activity
+docker compose ps
+docker compose logs -f server
+./scripts/webhooks.sh status
+journalctl --user -u github-activity-webhooks
+
+# Dashboard
+jarvis-term
+```
+
+Tests, from the repository root:
+
+```bash
+(cd github-activity && go test ./...)          # unit tests
+(cd github-activity && ./scripts/test.sh)      # adds the database tests, needs Docker
+(cd terminal && cargo test --release)
+```
+
+## Known gaps
+
+- **Remote SSH is gone.** The `jarvis.fervazquezdev.com` tunnel was removed, so SSH works only from the home network.
+- **`install.sh` is behind.** It still installs `cloudflared` on the host and prints the steps for the old SSH tunnel.
+- **The dashboard's `tunnel` light is wrong.** It checks `cloudflared.service`, which no longer exists. The current tunnel runs in Docker.
+- **The model has no real fallback.** The fallback is the same DeepSeek model as the primary.
+- **Webhook upkeep depends on the active `gh` account.** It needs the personal account and the `admin:repo_hook` scope. The run at 12:03 on 2026-12-28 failed for lack of that scope; the next one succeeded.
+- **`~/.agent` is not versioned.** It exists only on the server and in manual backups.

@@ -58,7 +58,7 @@ Too weak to run useful local LLMs; inference is done through cloud APIs.
 - **Capture:** internal microphone array on card 1, `pcmC1D0c` (writable by the owner). Working
   setting: `Capture` 50 %, `Internal Mic Boost` 1, `Loopback Mixing` disabled. Verified with
   `arecord -D hw:1,0 -f S16_LE -r 48000 -c2 -d3` → RMS −25 dBFS, peak −9.4 dBFS (80 % + boost 2
-  clipped at 0 dBFS). `stt` is still on the cloud provider; local Whisper is not configured.
+  clipped at 0 dBFS). `stt` is set to the local provider with the Whisper `base` model.
 
 ## Operating system
 
@@ -78,59 +78,30 @@ Too weak to run useful local LLMs; inference is done through cloud APIs.
 | IPv6 | Yes (ISP-assigned, SLAAC) |
 | Firewall | firewalld active, zone `FedoraServer`: only `ssh` + `dhcpv6-client`, no extra ports or rich rules |
 | SSH | sshd active, publickey only (password and keyboard-interactive refused); root login enabled on purpose, key-only |
-| Remote access | Two Cloudflare Tunnels: `jarvis.fervazquezdev.com` → SSH (behind Cloudflare Access) and `supabase.fervazquezdev.com` → self-hosted Supabase gateway (see [Self-hosted Supabase](#self-hosted-supabase)) |
+| Remote access | None from outside the home: SSH works only on the LAN. The one Cloudflare Tunnel serves the [GitHub activity pipeline](#github-activity-pipeline) |
 
 From the Mac, `ssh jarvis` connects without a password (`~/.ssh/config`: `Host jarvis` → `192.168.0.84`, user `fernandovmedina`).
 
-The server keeps `192.168.0.84` on Wi-Fi: in the router's Private Network table the `jarvis-agent` entry was switched from DHCP to **Static**, reserving that address for its MAC (screenshot: `public/network.png`). The server itself still asks for its address over DHCP; the router always hands back the same one, so `ssh jarvis` keeps working. The MAC is locally administered (NetworkManager's per-network address), so if it ever changes the reservation must be updated. Remote access from outside the home goes through a Cloudflare Tunnel, which also lets GitHub webhooks reach the server for the portfolio workflow without opening router ports.
+The server keeps `192.168.0.84` on Wi-Fi: in the router's Private Network table the `jarvis-agent` entry was switched from DHCP to **Static**, reserving that address for its MAC (screenshot: `public/network.png`). The server itself still asks for its address over DHCP; the router always hands back the same one, so `ssh jarvis` keeps working. The MAC is locally administered (NetworkManager's per-network address), so if it ever changes the reservation must be updated. GitHub webhooks reach the server through a Cloudflare Tunnel, without opening router ports.
 
-> **Checked 2026-12-27:** the two tunnels and the Supabase stack described below are no longer on the server. The `cloudflared` package, its units and `~/supabase-project` are gone, and the Cloudflare account had no tunnels. The only tunnel now is the one in [GitHub activity pipeline](#github-activity-pipeline). `fernandovmedina` is in the `docker` group, so `docker` works without `sudo`.
-
-### Cloudflare Tunnel
-
-- **Client:** `cloudflared` 2026.11.1 (RPM `cloudflared-2026.11.1-1.x86_64`), binary `/usr/bin/cloudflared`; `/usr/local/sbin/cloudflared` is a symlink to it.
-- **Mode:** remotely managed and token-based — there is no `config.yml`. The tunnel token lives in `/etc/cloudflared/token` (`root:root`, mode `0600`).
-- **Service:** system unit `cloudflared.service` (`/etc/systemd/system/cloudflared.service`), `ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel run --token-file /etc/cloudflared/token`, `Restart=on-failure`, enabled at boot. Logs: `journalctl -u cloudflared -f`.
-- **Tunnel ID:** `8d7463f5-dbcc-4874-b1a5-e95c563c6934`.
-- **Ingress:** `jarvis.fervazquezdev.com` → `ssh://localhost:22`, catch-all `http_status:404`. Routes are managed in the Cloudflare dashboard (Zero Trust → Networks → Tunnels); the server only holds the token.
-- **Protection:** the hostname is behind Cloudflare Access (team domain `delicate-glitter-2023.cloudflareaccess.com`). A plain browser request returns `302` to the Access login, so nothing reaches SSH without an Access session or service token.
-- **Connecting from outside:** `ssh -o ProxyCommand="cloudflared access ssh --hostname %h" fernandovmedina@jarvis.fervazquezdev.com` — needs `cloudflared` on the client and a valid Access session/token.
-- **Known quirk:** on start-up the journal shows `timeout: no recent network activity` against the IPv6 edge for a couple of connections; cloudflared retries and re-registers over IPv4 (dfw/iah/atl) until all four connections are up. Harmless but noisy.
+> **Removed in December 2026:** the SSH tunnel (`jarvis.fervazquezdev.com`) and the self-hosted Supabase with its own tunnel (`supabase.fervazquezdev.com`). The host has no `cloudflared` package or units and no `~/supabase-project`; checked again on 2026-12-28. Their documentation is in the git history of this file.
 
 ### Firewall
 
 - **Zone:** `FedoraServer` (default, active) on `wlp1s0` — services `ssh` and `dhcpv6-client` only; no opened ports, no source ports, no rich rules, `masquerade: no`.
-- **Forwarding:** the zone says `forward: yes`, but `net.ipv4.ip_forward = 0` and `net.ipv6.conf.all.forwarding = 0`, so it forwards nothing.
-- **Exposure:** the zone still allows only `ssh` and `dhcpv6-client`, but there are now more listeners on all interfaces than sshd: Docker publishes Supabase's `8000`, `5432` and `6543` on `0.0.0.0` (and `127.0.0.1:20241/20242` for supavisor metrics), plus Hermes `127.0.0.1:34701`, cloudflared metrics `127.0.0.1:20241`, systemd-resolved `:53`, chronyd `:323`. Docker writes its own nftables rules that bypass the firewalld zone, so whether 5432/6543/8000 answer from the LAN is unverified — test with `nc -z 192.168.0.84 5432` from another machine.
-- **No WAN path:** traceroute lands on carrier NAT (`187.161.179.5` → `10.254.1.61`), so nothing is reachable from the internet except through the tunnel.
-- **Containers:** docker daemon active and running the Supabase stack (13 containers, see Self-hosted Supabase); the agent user is not in the `docker` group, so `docker`/`docker compose` need `sudo`. The compose file publishes three ports, which is why the old "no hidden published ports" no longer holds.
+- **Forwarding:** `net.ipv4.ip_forward = 1`, which Docker needs for its containers, and `net.ipv6.conf.all.forwarding = 0` (checked 2026-12-28).
+- **Exposure:** `sshd` on port 22 is the only TCP listener on all interfaces. The rest is local: Hermes on a `127.0.0.1` port, systemd-resolved `:53` and chronyd `:323`. No container publishes a port. Checked 2026-12-28 with `ss -tuln`.
+- **No WAN path:** traceroute lands on carrier NAT (`187.161.179.5` → `10.254.1.61`), so nothing is reachable from the internet except the pipeline hostnames, through its tunnel.
+- **Containers:** the Docker daemon runs only the GitHub activity stack. `fernandovmedina` is in the `docker` group, so `docker` needs no `sudo`. Docker writes its own nftables rules that bypass the firewalld zone, so any port a container publishes would be open to the LAN.
 - **Check:** `sudo firewall-cmd --list-all` (as a normal user every rule-reading call fails with `Authorization failed.` — that is polkit, not a broken firewall).
 
 ### SSH hardening
 
 - **Where:** drop-in inside `/etc/ssh/sshd_config.d/` (root-only directory) carrying `PasswordAuthentication no` and `KbdInteractiveAuthentication no`; both are in effect. Confirm with `sudo sshd -T | grep -iE 'permitrootlogin|passwordauthentication|kbdinteractive'`.
-- **Root login: `PermitRootLogin yes`, by the owner's decision.** `sshd -T` reports `permitrootlogin yes` and the drop-in does not override it. Accepted because root can only present a key (`passwordauthentication no` is global) and the server has no WAN path — the only outside door is the tunnel hostname behind Cloudflare Access, which admits the owner's email. It stops being safe if password or keyboard-interactive auth is re-enabled, a key is added to `/root/.ssh/authorized_keys`, the Access policy is widened, the route loses Access, or the tunnel gains another ingress. Whether `/root/.ssh/authorized_keys` exists is root-only and unchecked. Revert with `echo 'PermitRootLogin no' | sudo tee -a /etc/ssh/sshd_config.d/10-hardening.conf && sudo sshd -t && sudo systemctl reload sshd`.
+- **Root login: `PermitRootLogin yes`, by the owner's decision.** `sshd -T` reports `permitrootlogin yes` and the drop-in does not override it. Accepted because root can only present a key (`passwordauthentication no` is global) and SSH has no path from the internet. It stops being safe if password or keyboard-interactive auth is re-enabled, a key is added to `/root/.ssh/authorized_keys`, or a tunnel route to SSH is created without Cloudflare Access in front. Whether `/root/.ssh/authorized_keys` exists is root-only and unchecked. Revert with `echo 'PermitRootLogin no' | sudo tee -a /etc/ssh/sshd_config.d/10-hardening.conf && sudo sshd -t && sudo systemctl reload sshd`.
 - **Verified without root:** `ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no fernandovmedina@localhost true` answers `Permission denied (publickey,gssapi-keyex,gssapi-with-mic)` — the daemon offers publickey only.
 - **Keys:** `~/.ssh/id_ed25519_jarvis_agent_personal` and `~/.ssh/id_ed25519_jarvis_agent_neurovix`, mapped to the `github_jarvis_agent_personal` / `github_jarvis_agent_neurovix` host aliases in `~/.ssh/config`.
 - **Trap:** sshd directives must never live in `/etc/ssh/ssh_config.d/`. The ssh *client* parses that entire directory, aborts on `Bad configuration option: permitrootlogin`, and every outgoing ssh on the machine dies — git over ssh, `gh`, `scp` — while `git push` reports it as an auth/repository error instead of a config error.
-
-### Self-hosted Supabase
-
-Owner-managed installation, running since 2026-12-17. It hosts the Minuteko database and its Auth/REST APIs on this box. The agent documents it and does not modify it.
-
-| Item | Value |
-|---|---|
-| Deployment | `~/supabase-project` — upstream `supabase/supabase` **self-hosted v0.8.6** Docker Compose stack, `docker-compose.yml` + `.env` (directory, no git repo). Upstream clone for reference: `~/supabase` (tag `self-hosted/v0.8.6`) |
-| Services | `studio`, `api-gw` (Envoy), `auth` (GoTrue), `rest` (PostgREST), `realtime`, `storage`, `imgproxy`, `meta`, `functions` (Edge Runtime), `db` (PostgreSQL 17), `supavisor`, `db-config`, `deno-cache` |
-| Versions | `supabase/postgres:17.6.1.136`, `gotrue:v2.199.0`, `postgrest:v14.18`, `realtime:v2.177.1`, `storage-api:v1.98.7`, `studio:2026.11.30-sha-2135b29`, `supavisor:2.10.2`, `edge-runtime:v1.79.2`, `envoyproxy/envoy:v1.39.6`, `imgproxy:v4.0.25`, `postgres-meta:v0.100.1` |
-| Public URL | `https://supabase.fervazquezdev.com` → `http://localhost:8000` (API gateway) |
-| Tunnel | system unit `cloudflared-supabase.service` (`/etc/systemd/system/cloudflared-supabase.service`), `ExecStart=/usr/local/bin/cloudflared --no-autoupdate tunnel run --token-file /etc/cloudflared/supabase.token`, `Restart=on-failure`, enabled; token `root:root 0600`; tunnel ID `2f8d6271-673d-4d8d-bbec-e2b2ba7a80b7`; cloudflared 2026.12.2. Logs: `journalctl -u cloudflared-supabase -f` |
-| Ports | `0.0.0.0`: `8000` gateway, `5432` Postgres, `6543` transaction pooler; `127.0.0.1`: `20241`, `20242` |
-| Config (non-secret) | `API_EXTERNAL_URL=https://supabase.fervazquezdev.com/auth/v1`, `POSTGRES_PORT=5432`, `POOLER_PROXY_PORT_TRANSACTION=6543`, `SITE_URL=http://192.168.0.84:3000`, `DISABLE_SIGNUP=false`; keys and passwords live in `~/supabase-project/.env` (not recorded here) |
-| Footprint | ~1.5 GB RSS of the 3.4 GB RAM (≈990 MB still available while idling); disk went from 13 % to 23 % used (~11 GB for images and volumes) |
-| Verified 2026-12-17 | `GET /auth/v1/health` with the `apikey` header → `200`; `GET /rest/v1/` with the anon JWT → `403 RBAC: access denied` (Envoy denying that path, not a dead route); `GET /` (Studio) → `401` basic-auth challenge — the dashboard credentials are the ones in `.env` |
-| Operate | `cd ~/supabase-project && sudo docker compose ps` / `sudo docker compose logs -f`; the agent user is not in the `docker` group |
-| Known risk | `~/supabase-project/.env` is mode `0644` (world-readable) and holds the Postgres password, JWT keys and service-role key — should be `0600`; the compose file also publishes `5432`/`6543`/`8000` on `0.0.0.0` (see Firewall → Exposure) |
 
 ### GitHub activity pipeline
 
@@ -179,7 +150,7 @@ Feeds the "Recent Activity" section of the portfolio. Source and operating guide
 | `context/global/TOOLS.md` | Available tools and their status |
 | `rules/RULES.md` | What needs approval, what is allowed, what is never allowed |
 | `skills/portfolio-sync/SKILL.md` | Portfolio workflow; symlinked into `~/.hermes/skills/` |
-| `context/chatting/chat.db` | Empty, unused (Hermes keeps its own history) |
+| `context/chatting/chat.db` | Copy of the chat history from 2026-11-22; nothing updates it (Hermes keeps its own) |
 
 ## Integrations
 
@@ -198,8 +169,8 @@ Everything Jarvis can reach outside the server, and where each credential lives.
 
 Not part of this list:
 
-- **Cloudflare.** Only the outbound tunnel, configured under `Network → Cloudflare Tunnel`. It authenticates with its tunnel token (`/etc/cloudflared/token`), not with a Cloudflare API token, and it is what makes `jarvis.fervazquezdev.com` reach SSH from outside the home network.
-- **Supabase.** The server now hosts its own Supabase instance (see Network → Self-hosted Supabase); it is a service on the box, not an agent credential, and the agent does not modify it. The Minuteko projects still carry their own MCP config in their repos (`minuteko-backend/.mcp.json`); that belongs to those projects and is not loaded into Hermes here.
+- **Cloudflare.** Only the outbound tunnel of the GitHub activity pipeline, which authenticates with the tunnel token in its `tunnel.env`, not with a Cloudflare API token.
+- **Supabase.** No longer hosted here. The Minuteko projects carry their own MCP config in their repos (`minuteko-backend/.mcp.json`); it is not loaded into Hermes.
 
 ### Google Workspace
 
@@ -232,7 +203,7 @@ Panels, sources and refresh (each panel keeps at most 500 entries):
 | TELEGRAM | owner and Jarvis messages, wrapped | `~/.hermes/state.db`, opened read-only, `source = 'telegram'` | 2 s |
 | LOGS | gateway activity and every warning/error | `~/.hermes/logs/gateway.log`, `~/.hermes/logs/errors.log` | 0.5 s |
 
-Services map to units: `gateway` → `hermes-gateway.service` (user unit), `tunnel` → `cloudflared.service`, `sshd` → `sshd.service`. Anything other than `active` renders in bold.
+Services map to units: `gateway` → `hermes-gateway.service` (user unit), `tunnel` → `cloudflared.service`, `sshd` → `sshd.service`. The host no longer has `cloudflared.service`, so `tunnel` always shows as down; the current tunnel runs in Docker. Anything other than `active` renders in bold.
 
 Keys: `q` / `Esc` / `Ctrl+C` quit; `Tab`, `Shift+Tab`, `1 2 3` focus API CALLS / TELEGRAM / LOGS; `Up`/`Down` (`k`/`j`) and `PgUp`/`PgDn` scroll; `Home` (`g`) and `End` (`G`) jump to the oldest line or follow the newest. A scrolled panel stops following and says so in its title.
 
@@ -264,17 +235,15 @@ Traps:
 | Google | Gmail, Calendar, Drive, Sheets, Docs, Contacts via OAuth; personal account connected, business account pending |
 | Data | SQLite (finances, local data) |
 | Containers | Docker |
-| Remote access | Cloudflare Tunnel (`cloudflared` 2026.11.1) → `jarvis.fervazquezdev.com` (SSH, Cloudflare Access) and a second tunnel `cloudflared-supabase.service` → `supabase.fervazquezdev.com` |
-| Supabase | Self-hosted Docker Compose v0.8.6 (PostgreSQL 17, GoTrue, PostgREST, Realtime, Storage, Studio) in `~/supabase-project`, ~1.5 GB RAM |
+| Public access | Cloudflare Tunnel in Docker, for the GitHub activity pipeline only |
 | Portfolio | Next.js + Tailwind CSS, hosted on Vercel, domain `fervazquezdev.com` (bought at Hostinger, DNS on Cloudflare) |
 
 ## Work remaining
 
-- **Network:** review firewalld rules; recreate the SSH tunnel if remote access is still wanted (see the 2026-12-27 note).
+- **Network:** review firewalld rules; recreate the SSH tunnel if remote access is still wanted (it was removed in December 2026).
 - **Models:** set `deepseek-v4-pro` as the fallback instead of a second `deepseek-v4-flash`; remove unused OpenAI/OpenRouter keys from `~/.hermes/.env`; delete the old `~/secrets` folder.
 - **Context files:** update `TOOLS.md` (still lists the old OpenAI model); remove `chat.db` and its mention in `AGENT.md`; restart the gateway and confirm it answers as Jarvis.
 - **GitHub:** log in both accounts in `gh`; give the portfolio-sync skill the portfolio repo name.
 - **Google:** the personal account is connected (Gmail, Calendar, Drive, Sheets, Docs, Contacts); connect the business account when a task needs it and create the finance Google Sheet plus the local SQLite schema.
 - **Assistant behavior:** morning briefing, 60/30/5-minute event reminders, agenda change alerts (Hermes cron jobs).
-- **Supabase (self-hosted):** chmod `~/supabase-project/.env` to `0600` (it is world-readable today); confirm from another LAN host whether `5432`/`6543`/`8000` are reachable (Docker bypasses the firewalld zone); decide whether Studio (`/`) and the pooler should stay published on all interfaces; add a backup for the Supabase volumes.
 - **Server care:** set `HandleLidSwitch=ignore` so closing the lid doesn't suspend the server; make the Terminus console font permanent; verify Battery Limit keeps the battery at ~50%; check periodically for battery swelling; back up `~/.agent` and `~/.hermes`.
