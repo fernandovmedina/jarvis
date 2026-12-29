@@ -1,6 +1,6 @@
 # jarvis-term
 
-Full-screen text dashboard for the Jarvis server's console. It shows Telegram traffic, the model's API calls, hardware state, addresses and logs. It uses green and white on black, ASCII only, no icons or graphics.
+Full-screen text dashboard for the Jarvis server's console. It shows Telegram traffic, GitHub activity, the model's API calls, hardware state, addresses and logs. It uses green and white on black, ASCII only, no icons or graphics.
 
 ```
  JARVIS  |  jarvis-agent  |  wlp1s0 192.168.0.84  |  up 20:43  |  load 0.85 0.73 0.40  |  2026-11-23 12:53:04
@@ -26,6 +26,7 @@ Full-screen text dashboard for the Jarvis server's console. It shows Telegram tr
 | SYSTEM | CPU total + per core, RAM, swap, temperatures, disk `/`, network rate, battery/AC, services | `/proc/stat`, `/proc/meminfo`, hwmon `coretemp`, `statvfs`, `/proc/net/dev`, `/sys/class/power_supply`, `systemctl is-active` | 1 s (disk, battery, services: 10 s) |
 | API CALLS | each model call (model, provider, tokens in/out, latency, cache hit) and each tool call (ok / ERROR, duration); today's totals | `~/.hermes/logs/agent.log` | 0.5 s |
 | TELEGRAM | owner (`Fer`) and `Jarvis` messages, wrapped | `~/.hermes/state.db`, opened read-only, sessions with `source = 'telegram'` | 2 s |
+| GITHUB | commits and pull requests, the same feed as the portfolio; private ones without details | `https://activity.fervzqz.tech/v1/activity`, last 50, through `curl` | 30 s |
 | LOGS | gateway activity and every warning/error | `~/.hermes/logs/gateway.log`, `~/.hermes/logs/errors.log` | 0.5 s |
 
 The `tunnel`, `sshd` and `gateway` services map to `cloudflared.service`, `sshd.service` and the user unit `hermes-gateway.service`. Anything other than `active` shows in bold.
@@ -37,7 +38,7 @@ Bold white marks warnings, errors, tool failures, temperatures at 80 °C or abov
 | Key | Action |
 |---|---|
 | `q`, `Esc`, `Ctrl+C` | quit |
-| `Tab`, `Shift+Tab`, `1` `2` `3` | focus API CALLS / TELEGRAM / LOGS (the focused title is bold) |
+| `Tab`, `Shift+Tab`, `1` `2` `3` `4` | focus API CALLS / TELEGRAM / GITHUB / LOGS (the focused title is bold) |
 | `Up`/`Down` (`k`/`j`), `PgUp`/`PgDn` | scroll the focused panel |
 | `Home` (`g`) / `End` (`G`) | oldest / follow newest |
 
@@ -45,7 +46,7 @@ When a panel is scrolled up, new lines do not move the view, and the title shows
 
 ## Cost
 
-Single thread, no async runtime, no GC. On the Surface Pro 3 (i5-4300U) it measured about 9 MB RSS and roughly 1 % CPU on one core. The 2.7 MB stripped binary has SQLite compiled in, so it needs no `sqlite-devel`. Each panel keeps at most 500 entries.
+One main thread plus one that fetches the GitHub feed, no async runtime, no GC. On the Surface Pro 3 (i5-4300U) it measured about 9 MB RSS and roughly 1 % CPU on one core. The 2.8 MB stripped binary has SQLite compiled in, so it needs no `sqlite-devel`. Each panel keeps at most 500 entries.
 
 ## Build and install
 
@@ -66,7 +67,9 @@ jarvis-term
 
 The dashboard fills whatever terminal it runs in and redraws on resize. On the physical console a larger font helps: `sudo setfont ter-v22n` (session only).
 
-`HERMES_HOME` overrides the Hermes directory (default `$HOME/.hermes`).
+`HERMES_HOME` overrides the Hermes directory (default `$HOME/.hermes`). `ACTIVITY_URL` overrides the GitHub feed.
+
+TELEGRAM and GITHUB sit side by side from 100 columns up, and stacked below that. If the feed fails, GITHUB keeps the last events and shows the error on top.
 
 ## Files
 
@@ -77,6 +80,7 @@ src/ui.rs         layout and rendering (two colors, ASCII borders/bars)
 src/sys.rs        /proc and /sys readers
 src/services.rs   systemctl is-active
 src/telegram.rs   read-only SQLite polling of state.db
+src/github.rs     GitHub feed, fetched by a background thread
 src/tail.rs       log follower (handles truncation and rotation)
 src/parse.rs      Hermes log line parsers + tests
 src/util.rs       local time, text sanitizing for the console font, formatting

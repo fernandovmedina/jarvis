@@ -55,6 +55,20 @@ pub fn stamp_epoch(epoch: f64, today: &str) -> String {
     stamp(&date_of(&tm), &time, today)
 }
 
+/// Unix time of an RFC 3339 UTC timestamp ("2026-12-28T22:19:33Z").
+pub fn epoch_of(ts: &str) -> Option<f64> {
+    let ts = ts.strip_suffix('Z')?;
+    let mut n = ts.split(['-', 'T', ':', '.']).map(|p| p.parse::<i32>().ok());
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    tm.tm_year = n.next()?? - 1900;
+    tm.tm_mon = n.next()?? - 1;
+    tm.tm_mday = n.next()??;
+    tm.tm_hour = n.next()??;
+    tm.tm_min = n.next()??;
+    tm.tm_sec = n.next()??;
+    Some(unsafe { libc::timegm(&mut tm) } as f64)
+}
+
 /// Keep only characters the Linux console font can draw at width 1.
 pub fn sanitize(s: &str) -> String {
     s.chars()
@@ -115,5 +129,18 @@ pub fn uptime(secs: u64) -> String {
         format!("{d}d {h:02}:{m:02}")
     } else {
         format!("{h:02}:{m:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc3339_to_epoch() {
+        assert_eq!(epoch_of("1970-01-02T00:00:01Z"), Some(86401.0));
+        assert_eq!(epoch_of("2026-12-28T22:19:33Z"), Some(1798496373.0));
+        assert_eq!(epoch_of("2026-12-28T22:19:33.5Z"), Some(1798496373.0));
+        assert_eq!(epoch_of("nonsense"), None);
     }
 }

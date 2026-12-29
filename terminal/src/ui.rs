@@ -65,15 +65,23 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let [sys_a, api_a] =
         Layout::horizontal([Constraint::Percentage(42), Constraint::Fill(1)]).areas(top);
 
+    // Side by side when there is room (the console is 135 columns), stacked if not.
+    let [tg_a, gh_a] = if mid.width >= 100 {
+        Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(mid)
+    } else {
+        Layout::vertical([Constraint::Fill(3), Constraint::Fill(2)]).areas(mid)
+    };
+
     header(f, head, app);
     system(f, sys_a, app);
     api(f, api_a, app);
-    telegram(f, mid, app);
+    telegram(f, tg_a, app);
+    github(f, gh_a, app);
     logs(f, low, app);
 
     f.render_widget(
         Paragraph::new(Line::styled(
-            " q quit | Tab or 1 2 3 focus | Up/Down PgUp/PgDn scroll | Home oldest | End follow",
+            " q quit | Tab or 1 2 3 4 focus | Up/Down PgUp/PgDn scroll | Home oldest | End follow",
             g(),
         )),
         foot,
@@ -320,6 +328,36 @@ fn telegram(f: &mut Frame, area: Rect, app: &mut App) {
         lines.push(Line::styled("no Telegram messages yet", g()));
     }
     scrolled(f, inner, lines, &mut app.scroll[i]);
+}
+
+fn github(f: &mut Frame, area: Rect, app: &mut App) {
+    let i = Focus::GitHub as usize;
+    let block = panel("GITHUB", app.focus == Focus::GitHub, app.scroll[i]);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    // The error gets its own line on top, so it stays visible with a full panel.
+    let [err_a, body] =
+        Layout::vertical([Constraint::Length(app.gh_err.is_some() as u16), Constraint::Fill(1)]).areas(inner);
+    if let Some(e) = &app.gh_err {
+        f.render_widget(Paragraph::new(Line::styled(format!("feed: {e}"), b())), err_a);
+    }
+
+    let today = util::today();
+    let width = body.width as usize;
+    let mut lines = Vec::new();
+    for e in &app.gh {
+        let when = util::epoch_of(&e.timestamp).map(|t| util::stamp_epoch(t, &today)).unwrap_or_default();
+        let prefix = vec![
+            Span::styled(format!("{when:<11} "), g()),
+            Span::styled(format!("{:<12}", e.label()), if e.action.is_some() { b() } else { g() }),
+        ];
+        wrap(prefix, &e.text(), w(), width, &mut lines);
+    }
+    if lines.is_empty() && app.gh_err.is_none() {
+        let msg = if app.gh_ready { "no GitHub activity yet" } else { "loading..." };
+        lines.push(Line::styled(msg, g()));
+    }
+    scrolled(f, body, lines, &mut app.scroll[i]);
 }
 
 fn short_level(level: &str) -> &str {

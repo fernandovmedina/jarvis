@@ -5,6 +5,7 @@ use std::path::Path;
 
 use ratatui::crossterm::event::KeyCode;
 
+use crate::github::{Event, GitHub};
 use crate::parse::{self, AgentEvent, LogLine};
 use crate::services;
 use crate::sys::Sys;
@@ -19,7 +20,8 @@ pub const CAP: usize = 500;
 pub enum Focus {
     Api = 0,
     Telegram = 1,
-    Logs = 2,
+    GitHub = 2,
+    Logs = 3,
 }
 
 pub struct ApiEntry {
@@ -52,12 +54,17 @@ pub struct App {
     pub stats: Stats,
     pub tg: VecDeque<TgMsg>,
     pub tg_err: Option<String>,
+    pub gh: Vec<Event>,
+    pub gh_err: Option<String>,
+    /// False until the first answer, good or bad.
+    pub gh_ready: bool,
     pub logs: VecDeque<LogEntry>,
     pub focus: Focus,
     /// Lines scrolled up from the bottom, per Focus; 0 = following newest.
-    pub scroll: [usize; 3],
+    pub scroll: [usize; 4],
     pub quit: bool,
     telegram: Telegram,
+    github: GitHub,
     agent_tail: Tail,
     gw_tail: Tail,
     err_tail: Tail,
@@ -85,11 +92,15 @@ impl App {
             stats: Stats { date: util::today(), ..Default::default() },
             tg: VecDeque::new(),
             tg_err: None,
+            gh: Vec::new(),
+            gh_err: None,
+            gh_ready: false,
             logs: VecDeque::new(),
             focus: Focus::Telegram,
-            scroll: [0; 3],
+            scroll: [0; 4],
             quit: false,
             telegram: Telegram::new(hermes.join("state.db")),
+            github: GitHub::new(),
             // agent.log: read a large backlog once so "today" totals are right at start-up
             agent_tail: Tail::new(logs.join("agent.log"), 8 << 20),
             gw_tail: Tail::new(logs.join("gateway.log"), 128 << 10),
@@ -206,6 +217,24 @@ impl App {
         }
     }
 
+    pub fn poll_github(&mut self) -> bool {
+        match self.github.poll() {
+            None => return false,
+            Some(Ok(events)) => {
+                let added = events.iter().filter(|e| !self.gh.iter().any(|o| o.id == e.id)).count();
+                // Replace instead of append: a repository that turned private
+                // loses its details in entries we already have.
+                self.gh = events;
+                self.gh_err = None;
+                self.keep_view(Focus::GitHub, added);
+            }
+            // Keep what we had, an old feed is better than an empty panel.
+            Some(Err(e)) => self.gh_err = Some(e),
+        }
+        self.gh_ready = true;
+        true
+    }
+
     /// When the user is scrolled up, new entries should not move what they are reading.
     fn keep_view(&mut self, f: Focus, added: usize) {
         let s = &mut self.scroll[f as usize];
@@ -221,7 +250,8 @@ impl App {
             KeyCode::Tab => {
                 self.focus = match self.focus {
                     Focus::Api => Focus::Telegram,
-                    Focus::Telegram => Focus::Logs,
+                    Focus::Telegram => Focus::GitHub,
+                    Focus::GitHub => Focus::Logs,
                     Focus::Logs => Focus::Api,
                 }
             }
@@ -229,12 +259,14 @@ impl App {
                 self.focus = match self.focus {
                     Focus::Api => Focus::Logs,
                     Focus::Telegram => Focus::Api,
-                    Focus::Logs => Focus::Telegram,
+                    Focus::GitHub => Focus::Telegram,
+                    Focus::Logs => Focus::GitHub,
                 }
             }
             KeyCode::Char('1') => self.focus = Focus::Api,
             KeyCode::Char('2') => self.focus = Focus::Telegram,
-            KeyCode::Char('3') => self.focus = Focus::Logs,
+            KeyCode::Char('3') => self.focus = Focus::GitHub,
+            KeyCode::Char('4') => self.focus = Focus::Logs,
             KeyCode::Up | KeyCode::Char('k') => self.scroll[i] = self.scroll[i].saturating_add(1),
             KeyCode::Down | KeyCode::Char('j') => self.scroll[i] = self.scroll[i].saturating_sub(1),
             KeyCode::PageUp => self.scroll[i] = self.scroll[i].saturating_add(10),

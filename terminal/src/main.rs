@@ -1,7 +1,9 @@
 //! jarvis-term: full-screen dashboard for the Jarvis server's TTY.
-//! Two colors (green + white), ASCII only, single thread, polls files and /proc.
+//! Two colors (green + white), ASCII only. One thread polls files and /proc and draws;
+//! a second one fetches the GitHub feed.
 
 mod app;
+mod github;
 mod parse;
 mod services;
 mod sys;
@@ -22,12 +24,13 @@ const HELP: &str = "jarvis-term - Jarvis server dashboard
 Usage: jarvis-term
 
 Keys:  q / Esc        quit
-       Tab, 1 2 3     focus API CALLS / TELEGRAM / LOGS
+       Tab, 1 2 3 4   focus API CALLS / TELEGRAM / GITHUB / LOGS
        Up Down        scroll one line (k j)
        PgUp PgDn      scroll a page
        Home / End     oldest / follow newest
 
-Env:   HERMES_HOME    Hermes directory (default: $HOME/.hermes)";
+Env:   HERMES_HOME    Hermes directory (default: $HOME/.hermes)
+       ACTIVITY_URL   GitHub activity feed (default: the portfolio's)";
 
 fn hermes_home() -> PathBuf {
     if let Ok(h) = std::env::var("HERMES_HOME") {
@@ -73,6 +76,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> std::io::Resul
         }
         if now - t_logs >= Duration::from_millis(500) {
             dirty |= app.poll_logs();
+            dirty |= app.poll_github();
             t_logs = now;
         }
         if now - t_db >= Duration::from_secs(2) {

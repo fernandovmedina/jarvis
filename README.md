@@ -196,7 +196,7 @@ curl 'https://activity.fervzqz.tech/v1/activity?limit=5'
 
 ## Console dashboard
 
-[`jarvis-term`](terminal/README.md) shows what the assistant is doing without tailing log files. It is a single-threaded Rust program built with ratatui, in two colours and plain ASCII so it reads well on the Linux console.
+[`jarvis-term`](terminal/README.md) shows what the assistant is doing without tailing log files. It is a small Rust program built with ratatui, in two colours and plain ASCII so it reads well on the Linux console.
 
 | Panel | Shows | Source |
 |---|---|---|
@@ -204,9 +204,10 @@ curl 'https://activity.fervzqz.tech/v1/activity?limit=5'
 | SYSTEM | CPU, RAM, temperatures, disk, network, battery, services | `/proc`, `/sys`, `systemctl` |
 | API CALLS | Model and tool calls, tokens, latency, daily totals | `~/.hermes/logs/agent.log` |
 | TELEGRAM | The conversation as it happens | `~/.hermes/state.db`, read-only |
+| GITHUB | Latest commits and pull requests, as on the portfolio | The pipeline's public API |
 | LOGS | Gateway activity, warnings and errors | `~/.hermes/logs` |
 
-Keys: `q` quits, `Tab` or `1` `2` `3` changes panel, the arrows and `PgUp`/`PgDn` scroll, `End` follows the newest line. It uses about 9 MB of RAM and must run as the user that owns `~/.hermes`.
+Keys: `q` quits, `Tab` or `1` `2` `3` `4` changes panel, the arrows and `PgUp`/`PgDn` scroll, `End` follows the newest line. It uses about 9 MB of RAM and must run as the user that owns `~/.hermes`.
 
 ## Rebuilding the server
 

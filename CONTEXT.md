@@ -186,12 +186,12 @@ Not part of this list:
 
 | | |
 |---|---|
-| Binary | `/usr/sbin/jarvis-term` (`root:root` 0755, 2.7 MB stripped), on `PATH` as `jarvis-term` |
-| Source | `terminal/` in this repo — Rust 2021, `ratatui` 0.29, `rusqlite` (bundled), `libc`; single thread, no async runtime |
+| Binary | `/usr/sbin/jarvis-term` (`root:root` 0755, 2.8 MB stripped), on `PATH` as `jarvis-term` |
+| Source | `terminal/` in this repo — Rust 2021, `ratatui` 0.29, `rusqlite` (bundled), `serde_json`, `libc`; one main thread plus one that fetches the GitHub feed, no async runtime |
 | Build cache | `~/.cache/jarvis-term` (`cargo build --release`, Rust 1.100) |
-| Version check | `jarvis-term --version` → `jarvis-term 0.1.0` |
+| Version check | `jarvis-term --version` → `jarvis-term 0.2.0` |
 | Start | manual only: `jarvis-term` on tty1 or over SSH as `fernandovmedina`. No unit, no autostart |
-| Env | `HERMES_HOME` overrides `~/.hermes` |
+| Env | `HERMES_HOME` overrides `~/.hermes`; `ACTIVITY_URL` overrides the GitHub feed |
 
 Panels, sources and refresh (each panel keeps at most 500 entries):
 
@@ -201,13 +201,14 @@ Panels, sources and refresh (each panel keeps at most 500 entries):
 | SYSTEM | CPU total and per core, RAM, swap, temperatures, disk `/`, network rate, battery, services | `/proc/stat`, `/proc/meminfo`, hwmon `coretemp`, `statvfs`, `/proc/net/dev`, `/sys/class/power_supply`, `systemctl is-active` | 1 s (disk, battery and services 10 s) |
 | API CALLS | every model call (model, provider, tokens in/out, latency) and every tool call (ok / ERROR) plus today's totals | `~/.hermes/logs/agent.log` | 0.5 s |
 | TELEGRAM | owner and Jarvis messages, wrapped | `~/.hermes/state.db`, opened read-only, `source = 'telegram'` | 2 s |
+| GITHUB | commits and pull requests, the same feed as the portfolio; private ones without details | `https://activity.fervzqz.tech/v1/activity`, last 50, through `curl` | 30 s |
 | LOGS | gateway activity and every warning/error | `~/.hermes/logs/gateway.log`, `~/.hermes/logs/errors.log` | 0.5 s |
 
 Services map to units: `gateway` → `hermes-gateway.service` (user unit), `tunnel` → `cloudflared.service`, `sshd` → `sshd.service`. The host no longer has `cloudflared.service`, so `tunnel` always shows as down; the current tunnel runs in Docker. Anything other than `active` renders in bold.
 
-Keys: `q` / `Esc` / `Ctrl+C` quit; `Tab`, `Shift+Tab`, `1 2 3` focus API CALLS / TELEGRAM / LOGS; `Up`/`Down` (`k`/`j`) and `PgUp`/`PgDn` scroll; `Home` (`g`) and `End` (`G`) jump to the oldest line or follow the newest. A scrolled panel stops following and says so in its title.
+Keys: `q` / `Esc` / `Ctrl+C` quit; `Tab`, `Shift+Tab`, `1 2 3 4` focus API CALLS / TELEGRAM / GITHUB / LOGS; `Up`/`Down` (`k`/`j`) and `PgUp`/`PgDn` scroll; `Home` (`g`) and `End` (`G`) jump to the oldest line or follow the newest. A scrolled panel stops following and says so in its title.
 
-Cost: about 9 MB RSS and roughly 1 % of one core; a 2.7 MB binary with SQLite compiled in, so no `sqlite-devel` needed at runtime.
+Cost: about 9 MB RSS and roughly 1 % of one core; a 2.8 MB binary with SQLite compiled in, so no `sqlite-devel` needed at runtime.
 
 ```bash
 cd terminal
